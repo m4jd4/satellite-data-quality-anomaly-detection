@@ -131,7 +131,7 @@ def build_catalogue(project_root: Path, start_year: int = 2005, end_year: int = 
 
 
 if __name__ == "__main__":
-    PROJECT_ROOT = Path(r"D:\DATA\D\satellite-data-quality-anomaly-detection")
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
     table = build_catalogue(PROJECT_ROOT)
     print(f"Observations LST Day + QC Day : {len(table)}")
     print(f"Grilles cohérentes : {int(table.processing_ready.sum())} / {len(table)}")

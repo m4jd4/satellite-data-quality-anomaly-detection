@@ -1,26 +1,45 @@
-"""Phase 4 MODIS : extraction d'une série LST Day et contrôle qualité QC_Day.
+"""Phase 4 MODIS : extraction d'une série LST Day par coordonnées géographiques (WGS84) et contrôle qualité QC_Day.
 
-Usage : python modis_qc_timeseries.py
-Le pixel LST est lu par fenêtre 1×1; les 965 rasters ne sont jamais chargés
-entièrement en mémoire.
+Usage :
+    python scripts/modis_qc_timeseries.py
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rasterio
-from rasterio.transform import rowcol, xy
+from rasterio.transform import rowcol
 from rasterio.warp import transform as transform_coordinates
+from shapely.geometry import Point
 
 from modis_preprocessing import (
-    KELVIN_OFFSET,
     decode_qc_day,
     lst_raw_to_celsius,
     match_observations,
 )
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MOROCCO_SHP_DIR = PROJECT_ROOT / "data" / "shapefiles" / "maroc"
+
+
+def verify_point_in_morocco(lon: float, lat: float) -> None:
+    """Vérifie que le point (lon, lat) se situe bien à l'intérieur des limites du Maroc."""
+    shapefiles = list(MOROCCO_SHP_DIR.glob("*.shp")) if MOROCCO_SHP_DIR.exists() else []
+    if not shapefiles:
+        if not (-17.5 <= lon <= -1.0 and 20.5 <= lat <= 36.0):
+            raise ValueError(f"Le point ({lon}, {lat}) est hors de l'emprise du Maroc.")
+        return
+
+    morocco = gpd.read_file(shapefiles[0]).to_crs("EPSG:4326")
+    point = Point(lon, lat)
+    if not morocco.geometry.contains(point).any():
+        raise ValueError(
+            f"Le point ({lon:.4f}, {lat:.4f}) n'est pas à l'intérieur du shapefile du Maroc."
+        )
 
 
 def classify_observation(raw_value: int, qc_value: int | None, policy: str = "strict") -> tuple[bool, str, dict]:
@@ -50,48 +69,47 @@ def classify_observation(raw_value: int, qc_value: int | None, policy: str = "st
     return False, "QC_erreur_LST_trop_elevee", details
 
 
-def extract_qc_value(qc_path: Path, source_x: float, source_y: float) -> int | None:
-    """Lit le QC à la position de la valeur LST, même si les grilles diffèrent."""
-    with rasterio.open(qc_path) as source:
-        row, col = rowcol(source.transform, source_x, source_y)
-        if not (0 <= row < source.height and 0 <= col < source.width):
-            return None
-        return int(source.read(1, window=((row, row + 1), (col, col + 1)))[0, 0])
+def read_pixel_at_lonlat(raster_path: Path, lon: float, lat: float) -> tuple[int | None, float, float]:
+    """Lit la valeur du pixel correspondant exactement à (lon, lat) en WGS84."""
+    with rasterio.open(raster_path) as src:
+        xs, ys = transform_coordinates("EPSG:4326", src.crs, [lon], [lat])
+        x_proj, y_proj = float(xs[0]), float(ys[0])
+        row, col = rowcol(src.transform, x_proj, y_proj)
+        if not (0 <= row < src.height and 0 <= col < src.width):
+            return None, x_proj, y_proj
+        value = int(src.read(1, window=((row, row + 1), (col, col + 1)))[0, 0])
+        return value, x_proj, y_proj
 
 
 def build_qc_timeseries(
     project_root: Path,
-    pixel_x: int = 1514,
-    pixel_y: int = 1191,
+    lon: float = -7.9811,
+    lat: float = 31.6295,
     policy: str = "strict",
 ) -> tuple[pd.DataFrame, dict]:
-    """Construit la série LST filtrée par QC de 2005 à 2025."""
+    """Construit la série LST filtrée par QC de 2005 à 2025 pour un point géographique fixe au Maroc."""
     if policy not in {"strict", "acceptable"}:
         raise ValueError("policy doit être 'strict' ou 'acceptable'.")
+
+    verify_point_in_morocco(lon, lat)
+
     data_root = project_root / "data" / "modis"
     observations = match_observations(data_root / "lst", data_root / "qc")
     rows: list[dict] = []
-    lon = lat = np.nan
 
     for item in observations:
-        with rasterio.open(item.lst_path) as lst:
-            if not (0 <= pixel_y < lst.height and 0 <= pixel_x < lst.width):
-                raise ValueError(f"Pixel ({pixel_x}, {pixel_y}) hors de la grille LST.")
-            raw = int(lst.read(1, window=((pixel_y, pixel_y + 1), (pixel_x, pixel_x + 1)))[0, 0])
-            source_x, source_y = xy(lst.transform, pixel_y, pixel_x, offset="center")
-            if lst.crs:
-                longitude, latitude = transform_coordinates(lst.crs, "EPSG:4326", [source_x], [source_y])
-                lon, lat = float(longitude[0]), float(latitude[0])
+        raw, x_proj, y_proj = read_pixel_at_lonlat(item.lst_path, lon, lat)
+        if raw is None:
+            continue
 
-        qc_value = extract_qc_value(item.qc_path, source_x, source_y)
+        qc_value, _, _ = read_pixel_at_lonlat(item.qc_path, lon, lat)
         accepted, reason, qc_details = classify_observation(raw, qc_value, policy)
         temperature_c = float(lst_raw_to_celsius(np.array([raw], dtype=np.uint16))[0])
+
         rows.append({
             "date": item.date.isoformat(),
-            "pixel_x": pixel_x,
-            "pixel_y": pixel_y,
-            "x_modis": source_x,
-            "y_modis": source_y,
+            "x_modis": x_proj,
+            "y_modis": y_proj,
             "longitude": lon,
             "latitude": lat,
             "lst_raw": raw,
@@ -100,6 +118,9 @@ def build_qc_timeseries(
             "motif_qc": reason,
             **qc_details,
         })
+
+    if not rows:
+        raise RuntimeError(f"Aucune observation MODIS trouvée pour le point ({lon}, {lat}).")
 
     series = pd.DataFrame(rows).sort_values("date", ignore_index=True)
     summary = {
@@ -127,8 +148,8 @@ def save_qc_outputs(project_root: Path, series: pd.DataFrame, summary: dict) -> 
 
 
 if __name__ == "__main__":
-    PROJECT_ROOT = Path(r"D:\DATA\D\satellite-data-quality-anomaly-detection")
-    SERIES, SUMMARY = build_qc_timeseries(PROJECT_ROOT, policy="strict")
+    # Exemple : Marrakech (-7.9811, 31.6295) — modifiable pour n'importe quel point au Maroc
+    SERIES, SUMMARY = build_qc_timeseries(PROJECT_ROOT, lon=-7.9811, lat=31.6295, policy="acceptable")
     paths = save_qc_outputs(PROJECT_ROOT, SERIES, SUMMARY)
     print(pd.Series(SUMMARY).to_string())
     print("Fichiers sauvegardés :", *paths, sep="\n- ")

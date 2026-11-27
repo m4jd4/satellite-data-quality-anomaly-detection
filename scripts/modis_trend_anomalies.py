@@ -125,7 +125,7 @@ def run_analysis(project_root: Path, threshold: float = 3.0) -> dict[str, Path]:
 
 
 if __name__ == "__main__":
-    PROJECT_ROOT = Path(r"D:\DATA\D\satellite-data-quality-anomaly-detection")
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
     FILES = run_analysis(PROJECT_ROOT, threshold=3.0)
     print("Analyses de tendance et anomalies sauvegardées :")
     for name, path in FILES.items():
