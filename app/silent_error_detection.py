@@ -243,7 +243,7 @@ def scene_footprint(image_shape, affine, crs):
     return np.asarray(longitude), np.asarray(latitude)
 
 
-def plot_morocco_map(footprint, results, shapefile_path: Path | None):
+def plot_footprint_map(footprint, results, shapefile_path: Path | None):
     figure, axis = plt.subplots(figsize=(10, 7))
     if shapefile_path and shapefile_path.exists():
         reader = shapefile.Reader(str(shapefile_path))
@@ -264,7 +264,7 @@ def plot_morocco_map(footprint, results, shapefile_path: Path | None):
     return figure
 
 
-def filter_to_morocco(results: pd.DataFrame, shapefile_path: Path | None) -> tuple[pd.DataFrame, int]:
+def filter_to_boundary(results: pd.DataFrame, shapefile_path: Path | None) -> tuple[pd.DataFrame, int]:
     if results.empty or shapefile_path is None or not shapefile_path.exists():
         return results, 0
     coordinates = results[["longitude", "latitude"]].to_numpy()
@@ -295,6 +295,11 @@ st.title("Landsat Silent Anomaly Detection")
 st.caption("Detects localized radiometric outliers using local median residuals or global MAD statistics.")
 
 with st.sidebar:
+    region_mode = st.radio(
+        "Geographic scope",
+        ["Global (any region)", "Morocco (case study)"],
+        index=0,
+    )
     threshold = st.slider("Robust threshold (z-score)", 2.0, 10.0, 4.0, 0.1)
     method = st.radio("Method", ["Local residual (recommended)", "Global distribution"])
     analysis_step = st.select_slider("Subsampling step", options=[1, 2, 4, 8], value=1)
@@ -314,8 +319,11 @@ if uploaded is None:
     st.stop()
 
 project_root = Path(__file__).resolve().parents[1]
-country_shapes = list((project_root / "data" / "shapefiles" / "maroc").glob("*.shp"))
-country_shape_path = country_shapes[0] if country_shapes else None
+use_morocco_filter = region_mode == "Morocco (case study)"
+country_shape_path = None
+if use_morocco_filter:
+    country_shapes = list((project_root / "data" / "shapefiles" / "maroc").glob("*.shp"))
+    country_shape_path = country_shapes[0] if country_shapes else None
 
 try:
     all_tiff_members = list_zip_tiffs(uploaded)
@@ -353,7 +361,10 @@ try:
                 image, excluded, threshold, method, int(window_size)
             )
             results = build_results(image, labels, count, score_image, affine, crs, int(min_region_size))
-            results, regions_outside_morocco = filter_to_morocco(results, country_shape_path)
+            if use_morocco_filter and country_shape_path:
+                results, regions_outside_boundary = filter_to_boundary(results, country_shape_path)
+            else:
+                regions_outside_boundary = 0
 
             results_dir = project_root / "results"
             results_dir.mkdir(parents=True, exist_ok=True)
@@ -382,8 +393,12 @@ if qa_member:
     )
 else:
     st.caption("QA_PIXEL band not found in this archive.")
-if country_shape_path:
-    st.caption(f"Territorial filter (Morocco): {regions_outside_morocco} region(s) outside boundary excluded.")
+
+if use_morocco_filter:
+    if country_shape_path:
+        st.caption(f"Territorial filter (Morocco): {regions_outside_boundary} region(s) outside boundary excluded.")
+    else:
+        st.caption("Morocco case study selected, but no local shapefile was found.")
 
 left, right = st.columns(2)
 fig_orig = plot_image(image, pd.DataFrame(), f"Original band: {selected_name}")
@@ -423,10 +438,11 @@ with st.expander("Threshold sensitivity"):
     st.dataframe(sensitivity, hide_index=True, use_container_width=True)
 
 footprint = scene_footprint(image.shape, affine, crs)
-st.subheader("Regional Map")
+st.subheader("Regional Map" if use_morocco_filter else "Scene Footprint Map")
 if footprint is not None:
-    fig_map = plot_morocco_map(footprint, results, country_shape_path)
-    fig_map.savefig(results_dir / f"{band_stem}_morocco_map.png", dpi=150, bbox_inches="tight")
+    fig_map = plot_footprint_map(footprint, results, country_shape_path)
+    map_suffix = "morocco_map" if use_morocco_filter else "footprint_map"
+    fig_map.savefig(results_dir / f"{band_stem}_{map_suffix}.png", dpi=150, bbox_inches="tight")
     st.pyplot(fig_map, clear_figure=True)
 else:
     st.warning("CRS metadata missing: map cannot be generated.")
@@ -450,11 +466,12 @@ with st.expander("Technical metadata"):
         {
             "band": selected_name,
             "crs": str(crs),
+            "geographic_scope": region_mode,
             "method": method,
             "qa_pixel_mask": Path(qa_member).name if qa_member else "none",
             "masked_pixels": int(excluded.sum()),
-            "territorial_filter": "Morocco" if country_shape_path else "none",
-            "excluded_outside_territory": regions_outside_morocco,
+            "territorial_filter": "Morocco" if (use_morocco_filter and country_shape_path) else "none",
+            "excluded_outside_territory": regions_outside_boundary,
             "median_reference": center,
             "robust_scale": scale,
             "metric_unit": unit,
