@@ -1,0 +1,2 @@
+observations_valides,date_debut,date_fin,temperature_moyenne_c,temperature_mediane_c,temperature_min_c,temperature_max_c,ecart_type_c,nombre_gaps,observations_manquantes_estimees
+954,2005-01-01,2025-12-27,38.831,40.52,18.21,54.95,8.771,11,12

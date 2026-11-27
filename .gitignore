@@ -1,0 +1,25 @@
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Large satellite data archives (never push raw ZIP/TIF)
+data/*.zip
+data/**/*.zip
+data/**/*.tif
+data/**/*.TIF
+data/**/*.tiff
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+archive/
+results/*.geojson
+results/*_B5_anomalies.csv
+results/*_B6_anomalies.csv
+data/shapefiles/maroc/*.pdf
+archive/

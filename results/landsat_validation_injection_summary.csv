@@ -1,0 +1,2 @@
+bande,methode,forme_injectee,seuil_z,temps_execution_sec,anomalies_injectees,anomalies_detectees,recall_global_pct,recall_moderee_6xMAD_pct,recall_forte_12xMAD_pct
+B10,locale_3x3,strie_1x7,4.0,6.33,30,29,96.67,93.33,100.0

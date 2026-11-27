@@ -1,0 +1,2 @@
+methode_tendance,nombre_annees,kendall_tau,p_value,sen_slope_c_par_an,direction
+Mann-Kendall + Sen's slope,21,-0.01904761904761905,0.9287407412617347,-0.006687888413614371,pas_de_tendance_significative
