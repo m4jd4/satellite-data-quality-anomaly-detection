@@ -1,23 +1,17 @@
-# Détection d'erreurs silencieuses Landsat
+# Satellite Data Quality and Anomaly Detection
 
-Application Streamlit pour identifier des pixels ou régions dont la valeur est statistiquement incohérente dans une bande Landsat.
+Streamlit tool for detecting silent radiometric and statistical anomalies in Landsat 8/9 imagery. MODIS time-series quality analysis is currently in progress.
 
-## Lancement
+## How it works
+1. Load a Landsat ZIP archive and pick a spectral band (`B1`–`B11`).
+2. Mask out fill values, clouds, cirrus, shadows, and snow using `QA_PIXEL` when available.
+3. Compute robust anomaly scores using the median and MAD (Median Absolute Deviation).
+4. Run detection either locally (comparing each pixel to its neighborhood) or globally (across the full band).
+5. Geolocate flagged regions in `WGS84`, plot them over Morocco, and export to CSV.
 
-```cmd
-cd /d D:\DATA\D\satellite-data-quality-anomaly-detection
+## Usage
+```bash
+git clone https://github.com/m4jd4/satellite-data-quality-anomaly-detection.git
+cd satellite-data-quality-anomaly-detection
 python -m pip install -r requirements.txt
-python -m streamlit run app\silent_error_detection.py
-```
-
-## Méthode
-
-1. L'utilisateur charge une archive ZIP Landsat et sélectionne une bande spectrale B1 à B11.
-2. Les pixels de remplissage, nuages, cirrus, ombres et neige sont exclus grâce au fichier `QA_PIXEL` lorsqu'il est présent.
-3. Le score robuste est calculé avec la médiane et le MAD (Median Absolute Deviation).
-4. Le mode local compare un pixel à son voisinage ; le mode global compare la valeur à toute la bande.
-5. Les régions détectées sont géolocalisées en WGS84, affichées sur le Maroc et exportées en CSV.
-
-## Interprétation
-
-Une anomalie est un candidat à vérifier, pas une preuve certaine d'une erreur instrumentale. Une validation de référence doit être réalisée en injectant des erreurs synthétiques ou en comparant les résultats avec une scène de contrôle.
+python -m streamlit run app/silent_error_detection.py
