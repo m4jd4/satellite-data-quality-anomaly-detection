@@ -29,11 +29,11 @@ satellite-data-quality-anomaly-detection/
 │   ├── silent_error_detection.py    # Interactive Streamlit dashboard (Landsat)
 │   └── modis_dashboard.py           # Interactive Plotly/Streamlit dashboard (MODIS)
 ├── scripts/
-│   ├── modis_preprocessing.py       # Date parsing, Celsius conversion, QC bit decoding, grid validation
-│   ├── modis_qc_timeseries.py       # Fixed WGS84 coordinate extraction & Morocco boundary verification
-│   ├── modis_trend_anomalies.py     # Seasonal Median/MAD baseline & Mann-Kendall trend pipeline
+│   ├── modis_preprocessing.py       # Date parsing, Celsius conversion & QC decoding
+│   ├── modis_qc_timeseries.py       # Fixed WGS84 coordinate extraction & QC filter
+│   ├── modis_trend_anomalies.py     # Seasonal Median/MAD baseline & trend pipeline
 │   └── modis_exploration.py         # Exploratory statistics (EDA)
-├── data/                            # Local satellite rasters & shapefiles (ignored by Git)
-├── results/                         # Generated CSVs, GeoJSONs, and figures (ignored by Git)
+├── data/                            # Local satellite rasters & shapefiles (ignored)
+├── results/                         # Generated CSVs, GeoJSONs, and figures
 ├── requirements.txt
 └── README.md
