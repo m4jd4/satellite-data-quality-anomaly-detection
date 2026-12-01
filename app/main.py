@@ -1,7 +1,7 @@
 """Unified Satellite Data Quality & Silent Error Detection Dashboard.
 
 Combines:
-1. MODIS MOD11A2.061 Temporal Thermal Anomaly & Trend Analysis (2005-2025)
+1. MODIS MOD11A2.061 Temporal Thermal Anomaly, ML & Multi-Site Analysis (2005-2025)
 2. Landsat Level-1 Spatial Radiometric Anomaly Detection (ZIP / Band selector)
 
 Run with:
@@ -27,12 +27,14 @@ from rasterio.enums import Resampling
 from rasterio.transform import xy
 from rasterio.warp import transform as reproject_coordinates
 from scipy.ndimage import find_objects, label, median_filter
+from scipy.stats import kendalltau, theilslopes
 import shapefile
+from sklearn.ensemble import IsolationForest
+from sklearn.preprocessing import StandardScaler
 import streamlit as st
 
 st.set_page_config(
     page_title="Satellite Data Quality & Silent Error Detection",
-    page_icon="🛰️",
     layout="wide",
 )
 
@@ -41,6 +43,7 @@ RESULTS_DIR = PROJECT_ROOT / "results"
 QC_SERIES_FILE = RESULTS_DIR / "modis_lst_day_qc_timeseries_2005_2025.csv"
 ANNUAL_TREND_FILE = RESULTS_DIR / "modis_lst_day_annual_trend_2005_2025.csv"
 TREND_SUMMARY_FILE = RESULTS_DIR / "modis_lst_day_trend_2005_2025.csv"
+MULTISITE_FILE = RESULTS_DIR / "modis_multisite_lst_2005_2025.csv"
 
 
 # ==============================================================================
@@ -51,6 +54,8 @@ def load_qc_series(source) -> pd.DataFrame:
     df = pd.read_csv(source, parse_dates=["date"])
     if "qc_acceptee" in df.columns:
         df["qc_acceptee"] = df["qc_acceptee"].astype(str).str.lower() == "true"
+    elif "qc_accepted" in df.columns:
+        df["qc_acceptee"] = df["qc_accepted"].astype(str).str.lower() == "true"
     else:
         df["qc_acceptee"] = True
     df["year"] = df["date"].dt.year
@@ -63,6 +68,16 @@ def load_optional_csv(path: Path) -> pd.DataFrame | None:
     if not path.exists():
         return None
     return pd.read_csv(path)
+
+
+@st.cache_data
+def load_multisite_csv(path: Path) -> pd.DataFrame | None:
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, parse_dates=["date"])
+    df["qc_accepted"] = df["qc_accepted"].astype(str).str.lower() == "true"
+    df["year"] = df["date"].dt.year
+    return df.sort_values(["land_cover", "date"], ignore_index=True)
 
 
 def compute_seasonal_anomalies(valid_series: pd.DataFrame, threshold: float) -> pd.DataFrame:
@@ -95,6 +110,19 @@ def compute_seasonal_anomalies(valid_series: pd.DataFrame, threshold: float) -> 
                 }
             )
     return pd.DataFrame(records).sort_values("date", ignore_index=True)
+
+
+def run_isolation_forest(analyzed: pd.DataFrame, contamination: float) -> pd.DataFrame:
+    """Detect thermal anomalies using Isolation Forest with cyclical seasonality features."""
+    df = analyzed.copy()
+    angle = 2.0 * np.pi * df["doy"] / 365.25
+    features = np.column_stack([df["temperature_c"].to_numpy(), np.sin(angle), np.cos(angle)])
+    scaled = StandardScaler().fit_transform(features)
+    model = IsolationForest(contamination=contamination, random_state=42, n_estimators=200)
+    preds = model.fit_predict(scaled)
+    df["ml_anomaly"] = preds == -1
+    df["ml_score"] = -model.decision_function(scaled)
+    return df
 
 
 def plot_seasonal_series(df: pd.DataFrame) -> go.Figure:
@@ -147,6 +175,81 @@ def plot_seasonal_series(df: pd.DataFrame) -> go.Figure:
         yaxis_title="LST Day (°C)",
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
         hovermode="closest",
+        template="plotly_white",
+    )
+    return fig
+
+
+def plot_ml_comparison(df: pd.DataFrame) -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=df["date"],
+            y=df["temperature_c"],
+            mode="lines",
+            name="Observed LST Day",
+            line={"color": "#9aa5b1", "width": 1.1},
+        )
+    )
+    ml_only = df[df["ml_anomaly"] & (df["status"] == "normal")]
+    both = df[df["ml_anomaly"] & (df["status"] != "normal")]
+    stat_only = df[(~df["ml_anomaly"]) & (df["status"] != "normal")]
+
+    for subset, name, color, symbol in [
+        (both, "Both (Z-score + Isolation Forest)", "#d62728", "diamond"),
+        (ml_only, "Isolation Forest only", "#ff7f0e", "circle"),
+        (stat_only, "Robust Z-score only", "#1f77b4", "x"),
+    ]:
+        if not subset.empty:
+            fig.add_trace(
+                go.Scatter(
+                    x=subset["date"],
+                    y=subset["temperature_c"],
+                    mode="markers",
+                    name=name,
+                    marker={"color": color, "size": 8, "symbol": symbol},
+                    hovertemplate="Date: %{x|%Y-%m-%d}<br>LST: %{y:.2f} °C<extra></extra>",
+                )
+            )
+    fig.update_layout(
+        height=390,
+        margin={"l": 10, "r": 10, "t": 30, "b": 10},
+        xaxis_title="Date",
+        yaxis_title="LST Day (°C)",
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
+        template="plotly_white",
+    )
+    return fig
+
+
+def plot_multisite_series(df: pd.DataFrame) -> go.Figure:
+    colors = {
+        "Urban": "#d62728",
+        "Agricultural": "#2ca02c",
+        "Bare Soil": "#ff7f0e",
+        "Mountain": "#1f77b4",
+    }
+    fig = go.Figure()
+    for lc, group in df.groupby("land_cover", sort=True):
+        annual = group.groupby("year", as_index=False)["temperature_c"].mean()
+        fig.add_trace(
+            go.Scatter(
+                x=annual["year"],
+                y=annual["temperature_c"],
+                mode="lines+markers",
+                name=lc,
+                line={"color": colors.get(lc), "width": 2},
+                marker={"size": 5},
+                hovertemplate=f"{lc}<br>Year: %{{x}}<br>Mean LST: %{{y:.2f}} °C<extra></extra>",
+            )
+        )
+    fig.update_layout(
+        height=400,
+        margin={"l": 10, "r": 10, "t": 30, "b": 10},
+        xaxis_title="Year",
+        yaxis_title="Annual Mean LST Day (°C)",
+        xaxis={"dtick": 2, "tickformat": "d"},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "right", "x": 1},
         template="plotly_white",
     )
     return fig
@@ -214,7 +317,10 @@ def plot_annual_trend(annual: pd.DataFrame) -> go.Figure:
 
 def render_modis_page() -> None:
     st.title("MODIS LST Day — Thermal Quality & Anomaly Analysis")
-    st.caption("MOD11A2.061 (8-day, 1 km) | QC_Day filtering, seasonal median/MAD baseline, and Mann-Kendall trend")
+    st.caption(
+        "MOD11A2.061 (8-day, 1 km) | QC_Day filtering, seasonal median/MAD baseline, "
+        "Isolation Forest ML, and multi-site land cover comparison"
+    )
 
     with st.sidebar:
         st.subheader("Data Source")
@@ -237,6 +343,7 @@ def render_modis_page() -> None:
         st.subheader("Analysis Parameters")
         year_range = st.slider("Year range", min_year, max_year, (min_year, max_year))
         threshold = st.slider("Robust Z-score threshold", 2.0, 6.0, 3.0, 0.25)
+        contamination = st.slider("Isolation Forest contamination", 0.01, 0.10, 0.03, 0.01)
         status_filter = st.multiselect(
             "Anomaly types in table",
             options=["positive", "negative"],
@@ -250,6 +357,7 @@ def render_modis_page() -> None:
         return
 
     analyzed = compute_seasonal_anomalies(valid_series, threshold)
+    ml_analyzed = run_isolation_forest(analyzed, contamination)
     anomalies = analyzed[analyzed["status"].isin(status_filter)].copy()
 
     acceptance_rate = 100.0 * len(valid_series) / len(filtered_raw)
@@ -259,16 +367,24 @@ def render_modis_page() -> None:
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Total observations", f"{len(filtered_raw):,}")
     c2.metric("QC accepted", f"{len(valid_series):,} ({acceptance_rate:.1f}%)")
-    c3.metric("Total anomalies", f"{pos_count + neg_count}")
-    c4.metric("Positive / Negative", f"{pos_count} / {neg_count}")
+    c3.metric("Z-score anomalies", f"{pos_count + neg_count}")
+    c4.metric("ML anomalies", f"{int(ml_analyzed['ml_anomaly'].sum())}")
     c5.metric("Max |Z-score|", f"{analyzed['robust_z_score'].abs().max():.2f}")
 
     st.subheader("Seasonal Baseline & Detected Anomalies")
     st.plotly_chart(plot_seasonal_series(analyzed), use_container_width=True)
 
-    tab_zscore, tab_trend, tab_qc, tab_location = st.tabs(
-        ["Robust Z-score", "Interannual Trend", "QC Breakdown", "Pixel Location"]
+    tab_zscore, tab_ml, tab_multisite, tab_trend, tab_qc, tab_location = st.tabs(
+        [
+            "Robust Z-score",
+            "ML (Isolation Forest)",
+            "Multi-Site Comparison",
+            "Interannual Trend",
+            "QC Breakdown",
+            "Pixel Location",
+        ]
     )
+
     with tab_zscore:
         st.plotly_chart(plot_zscore_series(analyzed, threshold), use_container_width=True)
         with st.expander("Threshold sensitivity (3, 4, 5)"):
@@ -283,6 +399,53 @@ def render_modis_page() -> None:
             ]
             st.dataframe(pd.DataFrame(sens_rows), use_container_width=True, hide_index=True)
 
+    with tab_ml:
+        st.caption(
+            "Unsupervised Isolation Forest trained on LST Day and cyclical seasonality "
+            "(sin/cos day-of-year) compared against Robust Z-score anomalies."
+        )
+        st.plotly_chart(plot_ml_comparison(ml_analyzed), use_container_width=True)
+        both_count = int((ml_analyzed["ml_anomaly"] & (ml_analyzed["status"] != "normal")).sum())
+        ml_only_count = int((ml_analyzed["ml_anomaly"] & (ml_analyzed["status"] == "normal")).sum())
+        stat_only_count = int(((~ml_analyzed["ml_anomaly"]) & (ml_analyzed["status"] != "normal")).sum())
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Confirmed by both", both_count)
+        m2.metric("Isolation Forest only", ml_only_count)
+        m3.metric("Robust Z-score only", stat_only_count)
+
+    with tab_multisite:
+        ms_df = load_multisite_csv(MULTISITE_FILE)
+        if ms_df is None:
+            st.info(
+                "Run `python scripts/modis_multisite_timeseries.py` to generate "
+                "`results/modis_multisite_lst_2005_2025.csv`."
+            )
+        else:
+            ms_sub = ms_df[(ms_df["year"] >= year_range[0]) & (ms_df["year"] <= year_range[1])]
+            ms_valid = ms_sub[ms_sub["qc_accepted"]]
+            st.plotly_chart(plot_multisite_series(ms_valid), use_container_width=True)
+
+            stats_rows = []
+            for lc, grp in ms_sub.groupby("land_cover", sort=True):
+                v = grp[grp["qc_accepted"]]
+                annual_means = v.groupby("year")["temperature_c"].mean().sort_index()
+                if len(annual_means) >= 3:
+                    slope, _, _, _ = theilslopes(annual_means.to_numpy(), annual_means.index.to_numpy())
+                    _, p_val = kendalltau(annual_means.index.to_numpy(), annual_means.to_numpy())
+                else:
+                    slope, p_val = np.nan, np.nan
+                stats_rows.append(
+                    {
+                        "Land Cover": lc,
+                        "QC Acceptance (%)": round(100.0 * len(v) / len(grp), 2),
+                        "Mean LST (°C)": round(float(v["temperature_c"].mean()), 2),
+                        "Std LST (°C)": round(float(v["temperature_c"].std()), 2),
+                        "Sen's Slope (°C/yr)": round(float(slope), 4) if np.isfinite(slope) else np.nan,
+                        "Mann-Kendall p-value": round(float(p_val), 4) if np.isfinite(p_val) else np.nan,
+                    }
+                )
+            st.dataframe(pd.DataFrame(stats_rows), use_container_width=True, hide_index=True)
+
     with tab_trend:
         if annual_df is not None:
             annual_sub = annual_df[
@@ -296,16 +459,24 @@ def render_modis_page() -> None:
                 t2.metric("Kendall tau", f"{row['kendall_tau']:.3f}")
                 t3.metric("p-value", f"{row['p_value']:.4f}")
         else:
-            st.info("Annual trend summary is available for the default Marrakech 2005–2025 dataset.")
-
-    with tab_qc:
-        if "motif_qc" in filtered_raw.columns:
-            qc_counts = filtered_raw["motif_qc"].value_counts().reset_index()
-            qc_counts.columns = ["QC status", "Observations"]
-            qc_counts["Share (%)"] = (100.0 * qc_counts["Observations"] / len(filtered_raw)).round(2)
-            st.dataframe(qc_counts, use_container_width=True, hide_index=True)
-        else:
-            st.info("No `motif_qc` column found in the uploaded CSV.")
+            st.info("Annual trend summary is available for the default dataset.")
+            
+            with tab_qc:
+                if "motif_qc" in filtered_raw.columns:
+                    qc_labels = { 
+                       "acceptee": "Accepted (QC passed)",
+                       "QC_erreur_LST_trop_elevee": "Rejected: LST error too high",
+                       "QC_qualite_LST_insuffisante": "Rejected: Insufficient LST quality",
+                       "QC_qualite_donnees_insuffisante": "Rejected: Insufficient data quality",
+                       "LST_NoData": "NoData (missing LST)",
+                       "QC_hors_emprise": "QC out of bounds",
+                    }
+                    qc_counts = filtered_raw["motif_qc"].replace(qc_labels).value_counts().reset_index()
+                    qc_counts.columns = ["QC status", "Observations"]
+                    qc_counts["Share (%)"] = (100.0 * qc_counts["Observations"] / len(filtered_raw)).round(2)
+                    st.dataframe(qc_counts, use_container_width=True, hide_index=True)
+                else:
+                    st.info("No `motif_qc` column found in the uploaded CSV.")
 
     with tab_location:
         if "latitude" in valid_series.columns and "longitude" in valid_series.columns:
@@ -377,13 +548,14 @@ def read_band(path: Path, analysis_step: int):
 def robust_location_scale(values: np.ndarray) -> tuple[float, float]:
     center = float(np.nanmedian(values))
     mad = float(np.nanmedian(np.abs(values - center)))
+    std = float(np.nanstd(values))
     scale = 1.4826 * mad
-    if not np.isfinite(scale) or scale == 0:
-        scale = float(np.nanstd(values))
+    if not np.isfinite(scale) or scale < 0.25 * std:
+        scale = std
     if not np.isfinite(scale) or scale == 0:
         scale = 1.0
-    return center, scale
-
+    return center, scale 
+    
 
 def qa_invalid_mask(qa_path: Path | None, expected_shape: tuple[int, int], exclude_water: bool) -> np.ndarray:
     if qa_path is None:
@@ -572,7 +744,7 @@ def render_landsat_page() -> None:
         region_mode = st.radio("Geographic scope", ["Global (any region)", "Morocco (case study)"], index=0)
         threshold = st.slider("Robust threshold (z-score)", 2.0, 10.0, 4.0, 0.1)
         method = st.radio("Method", ["Local residual (recommended)", "Global distribution"])
-        analysis_step = st.select_slider("Subsampling step", options=[1, 2, 4, 8], value=1)
+        analysis_step = st.select_slider("Subsampling step", options=[1, 2, 4, 8], value=2)
         window_size = st.select_slider(
             "Local window size",
             options=[3, 5, 7, 9],
@@ -710,17 +882,17 @@ def render_landsat_page() -> None:
 # NAVIGATION
 # ==============================================================================
 with st.sidebar:
-    st.title("🛰️ Satellite Quality Lab")
+    st.title("Satellite Quality Lab")
     module = st.radio(
         "Select Analysis Module",
         [
-            "📈 MODIS Temporal Analysis (2005–2025)",
-            "🛰️ Landsat Spatial Analysis (ZIP / GeoTIFF)",
+            "MODIS Temporal Analysis (2005–2025)",
+            "Landsat Spatial Analysis (ZIP / GeoTIFF)",
         ],
     )
     st.divider()
 
-if module.startswith("📈"):
+if module.startswith("MODIS"):
     render_modis_page()
 else:
     render_landsat_page()
