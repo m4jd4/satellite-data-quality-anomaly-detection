@@ -77,7 +77,7 @@ satellite-data-quality-anomaly-detection/
 
 ```bash
 # 1. Clone the repository
-git clone [https://github.com/m4jd4/satellite-data-quality-anomaly-detection.git](https://github.com/m4jd4/satellite-data-quality-anomaly-detection.git)
+git clone https://github.com/m4jd4/satellite-data-quality-anomaly-detection.git
 cd satellite-data-quality-anomaly-detection
 
 # 2. Install dependencies
