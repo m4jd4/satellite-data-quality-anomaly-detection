@@ -46,14 +46,14 @@ The project combines two complementary Earth Observation scales using a unified 
 ```text
 satellite-data-quality-anomaly-detection/
 ├── app/
-│   └── main.py                          # Unified Streamlit dashboard (MODIS + ML + Multi-Site + Landsat)
+│   └── main.py                         # Unified Streamlit app (MODIS QA/QC, ML, Multi-Site & Landsat modules)
 ├── scripts/
-│   ├── modis_preprocessing.py           # Date parsing, Celsius conversion & QC bit-mask decoding
-│   ├── modis_qc_timeseries.py           # Single-site WGS84 extraction & QC filtering
-│   ├── modis_multisite_timeseries.py    # Multi-site land cover extraction (4 sites, 2005–2025)
-│   ├── modis_trend_anomalies.py         # Seasonal Median/MAD baseline & Mann-Kendall trend pipeline
-│   └── modis_exploration.py             # Exploratory statistics (EDA)
-├── data/                                # Local satellite rasters & shapefiles (ignored by Git)
-├── results/                             # Generated CSVs, GeoJSONs, and multi-site time series
-├── requirements.txt                     # Python dependencies
+│   ├── modis_preprocessing.py          # Date parsing, Celsius conversion & QC bit-mask decoding
+│   ├── modis_qc_timeseries.py          # Single-site WGS84 extraction & QC filtering
+│   ├── modis_multisite_timeseries.py   # Multi-site land cover extraction (4 sites, 2005–2025)
+│   ├── modis_trend_anomalies.py        # Seasonal Median/MAD baseline & Mann-Kendall trend pipeline
+│   └── modis_exploration.py            # Exploratory data analysis (EDA)
+├── data/                               # Sample datasets & metadata (large raw satellite rasters ignored by Git)
+├── results/                            # Generated CSVs, GeoJSON exports, and multi-site time series
+├── requirements.txt                    # Python dependencies
 └── README.md
