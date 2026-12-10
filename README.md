@@ -11,6 +11,11 @@ The project combines two complementary Earth Observation scales using a unified 
 
 ---
 
+## Contact
+
+For questions, feedback, work, or research collaborations, feel free to reach out via email at **elyacoubymajda@gmail.com**.
+---
+
 ## Dashboard Preview
 
 ![Satellite Quality Lab — MODIS Temporal & ML Anomaly Detection](assets/dashboard_preview.png)
